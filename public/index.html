@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Google Calendar Migration</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <h1>Google Calendar migration</h1>
+  <p class="subtitle">One-time consolidation of source accounts into a single target account. Everything is logged to <code>migration-audit.log</code>.</p>
+  <div id="banner"></div>
+
+  <!-- Step 1 -->
+  <section class="step" id="step1">
+    <h2><span class="stepnum">1</span> Connect accounts</h2>
+    <div class="row">
+      <div class="col">
+        <h3>Target account <span class="hint">(events are copied INTO this account)</span></h3>
+        <div id="target-status" class="acct-list"></div>
+        <button id="connect-target">Connect target account</button>
+      </div>
+      <div class="col">
+        <h3>Source accounts <span class="hint">(events are copied FROM, later deleted)</span></h3>
+        <div id="source-status" class="acct-list"></div>
+        <button id="connect-source">Connect a source account</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Step 2 -->
+  <section class="step" id="step2">
+    <h2><span class="stepnum">2</span> Select calendars to migrate</h2>
+    <p class="hint">Tick the calendars in each source account whose events should move to the target.</p>
+    <div id="calendar-selection"><p class="muted">Connect a source account first.</p></div>
+  </section>
+
+  <!-- Step 3 -->
+  <section class="step" id="step3">
+    <h2><span class="stepnum">3</span> Dry run — review what would be migrated</h2>
+    <p class="hint">Read-only: nothing is written or deleted. Recurring series are shown as a single row with their rule in plain language; modified instances are attached underneath.</p>
+    <button id="run-dryrun">Run dry run</button>
+    <div id="dryrun-results"></div>
+  </section>
+
+  <!-- Steps 4–6: placeholders until the dry run is verified -->
+  <section class="step disabled" id="step4">
+    <h2><span class="stepnum">4</span> Migrate</h2>
+    <p class="muted">Built after the dry-run output (Step 3) is verified — especially RRULE handling.</p>
+  </section>
+  <section class="step disabled" id="step5">
+    <h2><span class="stepnum">5</span> Verify</h2>
+    <p class="muted">Re-fetches from the target and compares counts, titles, times and RRULEs against the source.</p>
+  </section>
+  <section class="step disabled" id="step6">
+    <h2><span class="stepnum">6</span> Delete from source</h2>
+    <p class="muted">Only enabled after verification passes clean; requires typing a confirmation phrase.</p>
+  </section>
+
+  <script src="/app.js"></script>
+</body>
+</html>

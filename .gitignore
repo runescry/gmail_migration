@@ -1,0 +1,11 @@
+# OAuth client secrets — never commit
+credentials.json
+
+# Per-account OAuth tokens stored during the migration — never commit
+tokens/
+
+# Audit log
+migration-audit.log
+
+node_modules/
+.DS_Store
