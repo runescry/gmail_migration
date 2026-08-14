@@ -6,6 +6,13 @@ tokens/
 
 # Audit log
 migration-audit.log
+unsubscribe-audit.log
+
+# Source -> target event ID map (written during Step 4)
+migration-state.json
+unsubscribe-state.json
+safelist.json
+unsubscribe-screenshots/
 
 node_modules/
 .DS_Store

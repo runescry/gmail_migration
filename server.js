@@ -1,5 +1,5 @@
-// One-time local Google Calendar migration tool.
-// Zero dependencies — run with:  node server.js  (Node 18+)
+// Local Google Calendar migration + Gmail bulk-unsubscribe tool.
+// Run with: node server.js  (Node 18+)
 const http = require('http');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -9,11 +9,19 @@ const google = require('./lib/google');
 const store = require('./lib/store');
 const logger = require('./lib/logger');
 const { dryRun } = require('./lib/dryrun');
+const { migrate, dedupeTarget, repairInviteTransfers } = require('./lib/migrate');
+const { verify } = require('./lib/verify');
+const { deleteFromSource } = require('./lib/delete-source');
+const migrationState = require('./lib/migration-state');
+const { scanSenders, verifySender, getProgress } = require('./lib/unsubscribe/sender-scan');
+const { executeBatch, deleteBatch, blockSender } = require('./lib/unsubscribe/unsubscribe-execute');
+const safelist = require('./lib/unsubscribe/safelist');
+const jobs = require('./lib/unsubscribe/job-queue');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
-// Pending OAuth flows: state nonce -> { role, created }
+// Pending OAuth flows: state nonce -> { type, role?, created }
 const pendingAuth = new Map();
 
 function json(res, status, body) {
@@ -58,17 +66,28 @@ function serveStatic(res, urlPath) {
   res.end(fs.readFileSync(file));
 }
 
-// ---------- OAuth flow (Step 1) ----------
+function expirePendingAuth() {
+  for (const [s, v] of pendingAuth) if (Date.now() - v.created > 10 * 60 * 1000) pendingAuth.delete(s);
+}
+
+// ---------- Calendar OAuth ----------
 
 function handleAuthStart(req, res, url) {
   const role = url.searchParams.get('role');
   if (role !== 'target' && role !== 'source') return json(res, 400, { error: 'role must be target or source' });
   const state = crypto.randomBytes(16).toString('hex');
-  pendingAuth.set(state, { role, created: Date.now() });
-  // Expire stale states after 10 minutes.
-  for (const [s, v] of pendingAuth) if (Date.now() - v.created > 10 * 60 * 1000) pendingAuth.delete(s);
+  pendingAuth.set(state, { type: 'calendar', role, created: Date.now() });
+  expirePendingAuth();
   logger.info(`OAuth flow started for role=${role}`);
   redirect(res, google.buildAuthUrl(state));
+}
+
+function handleGmailAuthStart(req, res) {
+  const state = crypto.randomBytes(16).toString('hex');
+  pendingAuth.set(state, { type: 'gmail', created: Date.now() });
+  expirePendingAuth();
+  logger.info('Gmail OAuth flow started');
+  redirect(res, google.buildGmailAuthUrl(state));
 }
 
 async function handleOAuthCallback(req, res, url) {
@@ -78,9 +97,10 @@ async function handleOAuthCallback(req, res, url) {
   const pending = state && pendingAuth.get(state);
   pendingAuth.delete(state);
 
+  const isGmail = pending && pending.type === 'gmail';
   const fail = (msg) => {
     logger.error(`OAuth callback failed: ${msg}`);
-    redirect(res, '/?autherror=' + encodeURIComponent(msg));
+    redirect(res, '/?autherror=' + encodeURIComponent(msg) + (isGmail ? '&tab=unsubscribe' : ''));
   };
 
   if (oauthError) return fail(`Google returned: ${oauthError}`);
@@ -90,8 +110,25 @@ async function handleOAuthCallback(req, res, url) {
   try {
     const tokens = await google.exchangeCode(code);
     const email = google.emailFromIdToken(tokens.id_token);
-    const { role } = pending;
 
+    if (pending.type === 'gmail') {
+      const existing = store.getAccount(email);
+      store.saveAccount({
+        email,
+        role: existing?.role || 'gmail',
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        expiry: Date.now() + ((tokens.expires_in || 3600) - 60) * 1000,
+        gmail_scopes_granted: true,
+        calendar_scopes_granted: existing?.calendar_scopes_granted || false,
+        connected_at: existing?.connected_at || new Date().toISOString(),
+      });
+      logger.info(`Connected Gmail account: ${email}`);
+      redirect(res, '/?tab=unsubscribe&connected=' + encodeURIComponent(email));
+      return;
+    }
+
+    const { role } = pending;
     const existing = store.getAccount(email);
     if (role === 'target' && existing && existing.role === 'source') {
       return fail(`${email} is already connected as a SOURCE account. Disconnect it first.`);
@@ -116,7 +153,9 @@ async function handleOAuthCallback(req, res, url) {
       access_token: tokens.access_token,
       refresh_token: tokens.refresh_token,
       expiry: Date.now() + ((tokens.expires_in || 3600) - 60) * 1000,
-      connected_at: new Date().toISOString(),
+      calendar_scopes_granted: true,
+      gmail_scopes_granted: existing?.gmail_scopes_granted || false,
+      connected_at: existing?.connected_at || new Date().toISOString(),
     });
     logger.info(`Connected ${role} account: ${email}`);
     redirect(res, '/?connected=' + encodeURIComponent(email));
@@ -125,12 +164,22 @@ async function handleOAuthCallback(req, res, url) {
   }
 }
 
+function requireGmailAccount(email) {
+  const account = store.getAccount(email);
+  if (!account) throw new Error(`${email} is not connected`);
+  if (!account.gmail_scopes_granted && account.role !== 'gmail') {
+    throw new Error(`${email} has not granted Gmail access`);
+  }
+  return account;
+}
+
 // ---------- Routing ----------
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   try {
     if (req.method === 'GET' && url.pathname === '/auth/start') return handleAuthStart(req, res, url);
+    if (req.method === 'GET' && url.pathname === '/auth/gmail/start') return handleGmailAuthStart(req, res);
     if (req.method === 'GET' && url.pathname === '/oauth2callback') return await handleOAuthCallback(req, res, url);
 
     if (req.method === 'GET' && url.pathname === '/api/status') {
@@ -138,6 +187,16 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, {
         target: target ? { email: target.email, connected_at: target.connected_at } : null,
         sources: store.getSources().map((a) => ({ email: a.email, connected_at: a.connected_at })),
+        migratedCount: migrationState.countMappings(),
+      });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/gmail/status') {
+      return json(res, 200, {
+        accounts: store.getGmailAccounts().map((a) => ({
+          email: a.email,
+          connected_at: a.connected_at,
+        })),
       });
     }
 
@@ -148,7 +207,6 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
 
-    // Step 2: list a source account's calendars.
     if (req.method === 'GET' && url.pathname === '/api/calendars') {
       const email = url.searchParams.get('email');
       const account = store.getAccount(email);
@@ -161,13 +219,11 @@ const server = http.createServer(async (req, res) => {
           primary: !!c.primary,
           accessRole: c.accessRole,
           backgroundColor: c.backgroundColor || null,
-          // Deleting source events later needs write access on the calendar.
           writable: c.accessRole === 'owner' || c.accessRole === 'writer',
         })),
       });
     }
 
-    // Step 3: dry run (read-only).
     if (req.method === 'POST' && url.pathname === '/api/dryrun') {
       const { selections } = await readBody(req);
       if (!Array.isArray(selections) || !selections.length) {
@@ -177,22 +233,152 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, report);
     }
 
-    // Steps 4–6: intentionally not implemented yet. Built after the dry-run
-    // output (especially RRULE handling) is verified.
-    if (
-      req.method === 'POST' &&
-      ['/api/migrate', '/api/verify', '/api/delete'].includes(url.pathname)
-    ) {
-      return json(res, 501, {
-        error: 'Not implemented yet — migrate/verify/delete are built after Steps 1–3 are verified.',
+    if (req.method === 'POST' && url.pathname === '/api/dedupe-target') {
+      const { selections } = await readBody(req);
+      if (!Array.isArray(selections) || !selections.length) {
+        return json(res, 400, { error: 'Select at least one calendar first.' });
+      }
+      const result = await dedupeTarget(selections);
+      return json(res, 200, result);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/migrate') {
+      const { selections } = await readBody(req);
+      if (!Array.isArray(selections) || !selections.length) {
+        return json(res, 400, { error: 'Select at least one calendar first.' });
+      }
+      const result = await migrate(selections);
+      return json(res, 200, result);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/repair-transfers') {
+      const { selections } = await readBody(req);
+      if (!Array.isArray(selections) || !selections.length) {
+        return json(res, 400, { error: 'Select at least one calendar first.' });
+      }
+      const result = await repairInviteTransfers(selections);
+      return json(res, 200, result);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/verify') {
+      const { selections } = await readBody(req);
+      if (!Array.isArray(selections) || !selections.length) {
+        return json(res, 400, { error: 'Select at least one calendar first.' });
+      }
+      const result = await verify(selections);
+      return json(res, 200, result);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/delete') {
+      const { selections, confirmationPhrase, verifyToken } = await readBody(req);
+      if (!Array.isArray(selections) || !selections.length) {
+        return json(res, 400, { error: 'Select at least one calendar first.' });
+      }
+      const result = await deleteFromSource(selections, confirmationPhrase, verifyToken);
+      return json(res, 200, result);
+    }
+
+    // ---------- Unsubscribe API ----------
+
+    if (req.method === 'POST' && url.pathname === '/api/unsubscribe/scan') {
+      const { email, groupBy, maxMessages, query } = await readBody(req);
+      if (!email) return json(res, 400, { error: 'email is required' });
+      requireGmailAccount(email);
+      const report = await scanSenders(email, { groupBy, maxMessages, query });
+      jobs.setLastScan(email, report);
+      return json(res, 200, report);
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/unsubscribe/scan/progress') {
+      const email = url.searchParams.get('email');
+      if (!email) return json(res, 400, { error: 'email is required' });
+      return json(res, 200, { progress: getProgress(email) });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/unsubscribe/execute/progress') {
+      const email = url.searchParams.get('email');
+      if (!email) return json(res, 400, { error: 'email is required' });
+      return json(res, 200, { progress: jobs.getExecuteProgress(email) });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/unsubscribe/execute') {
+      const { email, senders, postAction, groupBy, allowHttpGet, useBrowser } = await readBody(req);
+      if (!email) return json(res, 400, { error: 'email is required' });
+      if (!Array.isArray(senders) || !senders.length) {
+        return json(res, 400, { error: 'Select at least one sender' });
+      }
+      requireGmailAccount(email);
+      const result = await executeBatch(email, senders, {
+        postAction: postAction || 'none',
+        groupBy: groupBy || 'address',
+        allowHttpGet: !!allowHttpGet,
+        useBrowser: useBrowser !== false,
       });
+      return json(res, 200, result);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/unsubscribe/delete') {
+      const { email, senders, action, confirmPhrase, groupBy } = await readBody(req);
+      if (!email) return json(res, 400, { error: 'email is required' });
+      if (!Array.isArray(senders) || !senders.length) {
+        return json(res, 400, { error: 'Select at least one sender' });
+      }
+      if (!['trash', 'delete'].includes(action)) {
+        return json(res, 400, { error: 'action must be trash or delete' });
+      }
+      requireGmailAccount(email);
+      const result = await deleteBatch(email, senders, action, confirmPhrase, groupBy || 'address');
+      return json(res, 200, result);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/unsubscribe/block') {
+      const { email, senders, groupBy } = await readBody(req);
+      if (!email || !Array.isArray(senders)) return json(res, 400, { error: 'email and senders required' });
+      requireGmailAccount(email);
+      const results = [];
+      for (const sender of senders) {
+        results.push(await blockSender(email, sender, groupBy || 'address'));
+      }
+      return json(res, 200, { results });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/unsubscribe/verify') {
+      const { email, senderKeys, groupBy } = await readBody(req);
+      if (!email || !Array.isArray(senderKeys)) return json(res, 400, { error: 'email and senderKeys required' });
+      requireGmailAccount(email);
+      const results = [];
+      for (const key of senderKeys) {
+        results.push({ senderKey: key, ...(await verifySender(email, key, groupBy || 'address')) });
+      }
+      return json(res, 200, { results });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/unsubscribe/safelist') {
+      return json(res, 200, safelist.getSafelist());
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/unsubscribe/safelist') {
+      const { action, list, key } = await readBody(req);
+      if (!['neverUnsubscribe', 'neverDelete', 'blocklist'].includes(list)) {
+        return json(res, 400, { error: 'Invalid list name' });
+      }
+      if (action === 'add') return json(res, 200, safelist.addToList(list, key));
+      if (action === 'remove') return json(res, 200, safelist.removeFromList(list, key));
+      return json(res, 400, { error: 'action must be add or remove' });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/unsubscribe/dashboard') {
+      const email = url.searchParams.get('email');
+      if (!email) return json(res, 400, { error: 'email is required' });
+      requireGmailAccount(email);
+      return json(res, 200, jobs.getDashboard(email));
     }
 
     if (req.method === 'GET') return serveStatic(res, url.pathname);
     json(res, 404, { error: 'Not found' });
   } catch (e) {
     logger.error(`Request failed: ${req.method} ${url.pathname}: ${e.message}`);
-    json(res, 500, { error: e.message });
+    json(res, e.status || 500, { error: e.message });
   }
 });
 
@@ -202,6 +388,7 @@ server.listen(PORT, '127.0.0.1', () => {
   } catch (e) {
     console.error('\n⚠️  ' + e.message + '\n');
   }
-  logger.info(`Migration tool running at http://localhost:${PORT}`);
-  console.log(`\nOpen http://localhost:${PORT} in your browser.\n`);
+  logger.info(`Tool running at http://localhost:${PORT}`);
+  console.log(`\nCalendar migration: http://localhost:${PORT}/`);
+  console.log(`Bulk unsubscribe:   http://localhost:${PORT}/unsubscribe.html\n`);
 });

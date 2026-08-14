@@ -1,55 +1,50 @@
-# Google Calendar migration tool (one-time, local)
+# Google Calendar migration + Gmail bulk unsubscribe (local)
 
-Consolidates personal Google Calendar events from multiple **source**
-accounts into a single **target** account, then (after an explicit,
-verified confirmation) deletes them from the sources.
+Two local-first tools in one repo:
 
-Runs entirely on your machine as a local web app. Zero npm dependencies —
-only Node.js 18+ is required. Nothing is sent anywhere except directly to
-Google's OAuth and Calendar APIs. Every action is appended to
-`migration-audit.log`.
+1. **Calendar migration** — consolidate events from multiple source Google accounts into one target account.
+2. **Bulk unsubscribe** — scan promotional/newsletter mail, unsubscribe in bulk (List-Unsubscribe POST, mailto, or Chromium), and optionally trash/delete historical messages.
 
-## Current state
+Runs entirely on your machine as a local web app. Nothing is sent anywhere except directly to Google's OAuth and API endpoints.
 
-| Step | Status |
-|---|---|
-| 1. Connect accounts (OAuth, one target + N sources) | ✅ implemented |
-| 2. Select source calendars | ✅ implemented |
-| 3. Dry run — review every event, RRULEs in plain language, skips flagged | ✅ implemented (read-only) |
-| 4. Migrate | 🔜 built after Step 3 output is verified |
-| 5. Verify | 🔜 |
-| 6. Delete from source (typed confirmation) | 🔜 |
+| Tool | Tab | Audit log |
+|------|-----|-----------|
+| Calendar migration | Calendar migration | `migration-audit.log` |
+| Bulk unsubscribe | Bulk unsubscribe | `unsubscribe-audit.log` |
 
-Steps 4–6 are deliberately not implemented yet so the RRULE handling and
-dry-run UI can be verified first. The tool performs **no writes and no
-deletes** in its current state.
+Both tools live on the same page at http://localhost:3000/ — switch tabs at the top.
+
+## Requirements
+
+- Node.js 18+
+- npm (for unsubscribe dependencies: `cheerio`, `playwright`)
+
+Calendar migration uses only Node built-ins. Bulk unsubscribe requires `npm install`.
 
 ## 1. Register an OAuth app in Google Cloud Console
 
-You need one OAuth client; every account (target and sources) authenticates
-through it.
+You need one OAuth client; every account authenticates through it.
 
-1. Go to <https://console.cloud.google.com/> and create a new project
-   (e.g. `calendar-migration`). Any Google account can own the project —
-   it does not have to be one of the migration accounts.
-2. **Enable the Calendar API**: APIs & Services → Library → search
-   "Google Calendar API" → Enable.
-3. **Configure the OAuth consent screen**: APIs & Services → OAuth consent
-   screen:
+1. Go to <https://console.cloud.google.com/> and create a new project.
+2. **Enable APIs**: APIs & Services → Library → enable:
+   - Google Calendar API (for calendar migration)
+   - Gmail API (for bulk unsubscribe)
+3. **Configure the OAuth consent screen**: APIs & Services → OAuth consent screen:
    - User type: **External** (unless all accounts are in one Workspace org).
-   - Fill in the app name (anything, e.g. "Calendar migration") and your
-     email for the required contact fields.
-   - Scopes: you can skip adding scopes here; the app requests them at
-     runtime (`https://www.googleapis.com/auth/calendar`, `openid`, `email`).
-   - **Test users**: add the email address of the target account AND every
-     source account. Keep the app in *Testing* mode — do not publish it.
-     (Testing-mode refresh tokens expire after 7 days, which is fine for a
-     one-time migration.)
-4. **Create credentials**: APIs & Services → Credentials → Create
-   credentials → OAuth client ID:
+   - Fill in the app name and your email for required contact fields.
+   - Scopes are requested at runtime by each tool separately.
+   - **Test users**: add every Google account you will connect. Keep the app in *Testing* mode.
+4. **Create credentials**: APIs & Services → Credentials → OAuth client ID:
    - Application type: **Web application**.
    - Authorized redirect URIs: `http://localhost:3000/oauth2callback`
-   - Create, then copy the **Client ID** and **Client secret**.
+   - Copy the **Client ID** and **Client secret**.
+
+### Scopes by tool
+
+| Tool | Scopes |
+|------|--------|
+| Calendar | `calendar`, `openid`, `email` |
+| Unsubscribe | `gmail.readonly`, `gmail.modify`, `gmail.send`, `openid`, `email` |
 
 ## 2. Configure and run locally
 
@@ -57,62 +52,89 @@ through it.
 cp credentials.example.json credentials.json
 # edit credentials.json — paste in your client_id and client_secret
 
+npm install
+# installs cheerio + playwright; postinstall downloads Chromium
+
 node server.js
-# → Open http://localhost:3000
+# → Open http://localhost:3000/  (use tabs to switch tools)
 ```
 
-Requires Node.js 18 or newer (`node --version`). To use a different port,
-run `PORT=3001 node server.js` and register
-`http://localhost:3001/oauth2callback` as the redirect URI instead.
+To use a different port, run `PORT=3001 node server.js` and register `http://localhost:3001/oauth2callback` as the redirect URI.
 
-## 3. Use the web UI
+---
 
-1. **Step 1 — Connect accounts.** Connect the target account first, then
-   each source account. Google's account chooser opens each time, so pick
-   the right account. Tokens are stored per-account in `tokens/`
-   (gitignored) and exist only for the duration of the migration — delete
-   the `tokens/` directory when you're done, and/or revoke access at
-   <https://myaccount.google.com/permissions>.
-2. **Step 2 — Select calendars.** Each source account's calendars are
-   listed with checkboxes (primary is preselected). Read-only calendars are
-   flagged: they can be migrated from but not deleted from later.
-3. **Step 3 — Dry run.** Fetches every event from the selected calendars
-   (read-only) and shows what would be migrated:
-   - Recurring series appear as **one row** with the RRULE translated to
-     plain language (e.g. "weekly on Mondays until 31 Dec 2026") plus the
-     raw RRULE underneath. They will be recreated as true recurring events,
-     never expanded into one-offs.
-   - Modified instances of a series (a moved/renamed occurrence) and
-     cancelled instances are listed under their series and will be
-     re-attached to the new series during migration.
-   - Events where the target account is already an attendee (or the
-     organizer) are flagged **SKIP** in yellow — they already appear on the
-     target calendar via the invite and won't be duplicated.
+## Calendar migration
 
-## What gets preserved on migration (Step 4, upcoming)
+| Step | Status |
+|------|--------|
+| 1. Connect accounts (OAuth, one target + N sources) | implemented |
+| 2. Select source calendars | implemented |
+| 3. Dry run — review every event | implemented (read-only) |
+| 4. Migrate | implemented |
+| 5. Verify | planned |
+| 6. Delete from source (typed confirmation) | planned |
 
-Title, description, location, start/end time **with original timezone**,
-attendees (as metadata, without emailing them), reminder overrides, colour,
-visibility, and — critically — recurrence: the same RRULE/RDATE/EXDATE
-lines are written to the target, and modified/cancelled instances are
-re-applied to the new series.
+### Usage
 
-## Safety properties
+1. Connect the **target** account first, then each **source** account.
+2. Select calendars to migrate from each source.
+3. Run the dry run to review events (read-only).
+4. Run migration when ready.
 
-- Steps 1–3 are strictly read-only against Google Calendar.
-- Deletion (Step 6) will only unlock after the verification pass (Step 5)
-  is clean, and requires typing a confirmation phrase.
-- `credentials.json`, `tokens/` and `migration-audit.log` are all
-  gitignored — no secrets or personal data get committed.
-- The server binds to `127.0.0.1` only.
+Tokens are stored in `tokens/` (gitignored). Revoke access at <https://myaccount.google.com/permissions> when done.
 
-## Cleanup after the migration
+---
+
+## Bulk unsubscribe
+
+| Step | Description |
+|------|-------------|
+| 1. Connect Gmail | Separate OAuth flow with Gmail scopes |
+| 2. Scan (dry run) | Groups senders from Promotions / has:unsubscribe; read-only |
+| 3. Unsubscribe | RFC 8058 POST, mailto, HTTP GET (opt-in), or Chromium fallback |
+| 4. Bulk cleanup | Trash or permanently delete; typed confirmation required |
+| 5. Verify & safelist | Check if still receiving; never-unsubscribe / never-delete lists |
+
+### Unsubscribe mechanisms
+
+- **One-click POST** — `List-Unsubscribe` + `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (preferred)
+- **Mailto** — sends unsubscribe email via Gmail API
+- **HTTP GET** — only with explicit opt-in (may be tracking links)
+- **Browser (Chromium)** — Playwright clicks through multi-step unsubscribe pages; captcha/login pages marked `manual_required`
+
+### Safety properties
+
+- Scan is strictly read-only
+- Unsubscribe and delete require explicit per-sender selection
+- Bulk delete requires typing `DELETE N SENDERS` exactly
+- Safelist prevents touching protected senders
+- Job state persisted in `unsubscribe-state.json` (resume after restart)
+- Server binds to `127.0.0.1` only
+- Screenshots from browser jobs saved to `unsubscribe-screenshots/` (gitignored)
+
+### Playwright
+
+If browser unsubscribes fail with "Playwright is not installed":
 
 ```bash
-rm -rf tokens/            # local OAuth tokens
-rm credentials.json       # your OAuth client secret
+npx playwright install chromium
 ```
 
-Then revoke the app for each account at
-<https://myaccount.google.com/permissions> and delete (or keep) the Google
-Cloud project.
+---
+
+## Cleanup
+
+```bash
+rm -rf tokens/ unsubscribe-screenshots/
+rm credentials.json unsubscribe-state.json safelist.json
+rm migration-audit.log unsubscribe-audit.log
+```
+
+Revoke the app for each account at <https://myaccount.google.com/permissions>.
+
+## Gitignored files
+
+- `credentials.json`, `tokens/`
+- `migration-audit.log`, `unsubscribe-audit.log`
+- `migration-state.json`, `unsubscribe-state.json`, `safelist.json`
+- `unsubscribe-screenshots/`, `node_modules/`

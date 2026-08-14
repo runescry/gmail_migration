@@ -3,60 +3,152 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Google Calendar Migration</title>
+  <title>Google Tools</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <h1>Google Calendar migration</h1>
-  <p class="subtitle">One-time consolidation of source accounts into a single target account. Everything is logged to <code>migration-audit.log</code>.</p>
+  <nav class="tabs" role="tablist">
+    <button type="button" class="tab-btn active" data-tab="calendar" role="tab" aria-selected="true">Calendar migration</button>
+    <button type="button" class="tab-btn" data-tab="unsubscribe" role="tab" aria-selected="false">Bulk unsubscribe</button>
+  </nav>
+
+  <h1 id="page-title">Google Calendar migration</h1>
+  <p class="subtitle" id="page-subtitle">One-time consolidation of source accounts into a single target account. Everything is logged to <code>migration-audit.log</code>.</p>
   <div id="banner"></div>
 
-  <!-- Step 1 -->
-  <section class="step" id="step1">
-    <h2><span class="stepnum">1</span> Connect accounts</h2>
-    <div class="row">
-      <div class="col">
-        <h3>Target account <span class="hint">(events are copied INTO this account)</span></h3>
-        <div id="target-status" class="acct-list"></div>
-        <button id="connect-target">Connect target account</button>
+  <!-- Calendar migration -->
+  <div id="tab-calendar" class="tab-panel" role="tabpanel">
+    <section class="step" id="step1">
+      <h2><span class="stepnum">1</span> Connect accounts</h2>
+      <div class="row">
+        <div class="col">
+          <h3>Target account <span class="hint">(events are copied INTO this account)</span></h3>
+          <div id="target-status" class="acct-list"></div>
+          <button id="connect-target">Connect target account</button>
+        </div>
+        <div class="col">
+          <h3>Source accounts <span class="hint">(events are copied FROM, later deleted)</span></h3>
+          <div id="source-status" class="acct-list"></div>
+          <button id="connect-source">Connect a source account</button>
+        </div>
       </div>
-      <div class="col">
-        <h3>Source accounts <span class="hint">(events are copied FROM, later deleted)</span></h3>
-        <div id="source-status" class="acct-list"></div>
-        <button id="connect-source">Connect a source account</button>
+    </section>
+
+    <section class="step" id="step2">
+      <h2><span class="stepnum">2</span> Select calendars to migrate</h2>
+      <p class="hint">Tick the calendars in each source account whose events should move to the target.</p>
+      <div id="calendar-selection"><p class="muted">Connect a source account first.</p></div>
+    </section>
+
+    <section class="step" id="step3">
+      <h2><span class="stepnum">3</span> Dry run — review what would be migrated</h2>
+      <p class="hint">Read-only: nothing is written or deleted. Filter keeps events on/after <b>August 2026</b>, plus <b>school-related</b> and <b>birthday</b> items from <b>2026 onwards</b> (recurring birthday series only if they continue into 2026+). Pre-2026 birthdays and one-off birthday parties are hidden.</p>
+      <button id="run-dryrun">Run dry run</button>
+      <div id="dryrun-results"></div>
+    </section>
+
+    <section class="step disabled" id="step4">
+      <h2><span class="stepnum">4</span> Migrate</h2>
+      <p class="hint">Copies the filtered events into the target account’s primary calendar. Attendees are preserved but no emails are sent. Re-running skips events already migrated and removes duplicate copies on the target first.</p>
+      <button id="run-dedupe" disabled>Remove duplicates on target</button>
+      <button id="run-migrate" disabled>Run migration</button>
+      <div id="migrate-results"></div>
+    </section>
+
+    <section class="step disabled" id="step5">
+      <h2><span class="stepnum">5</span> Verify</h2>
+      <p class="hint">Re-fetches migrated events and compares titles, times and recurrence on the target against the source. Invite transfers are checked separately (target added, source removed).</p>
+      <button id="run-verify" disabled>Run verification</button>
+      <button id="run-repair-transfers" disabled>Repair invite transfers</button>
+      <div id="verify-results"></div>
+    </section>
+
+    <section class="step disabled" id="step6">
+      <h2><span class="stepnum">6</span> Delete from source</h2>
+      <p class="hint">Only available after verification passes clean. Deletes copied events from source calendars — transferred invites are skipped (source already removed).</p>
+      <p class="hint">Type <code>DELETE FROM SOURCE</code> to confirm:</p>
+      <input type="text" id="delete-confirm" placeholder="DELETE FROM SOURCE" disabled autocomplete="off">
+      <button id="run-delete" disabled>Delete from source</button>
+      <div id="delete-results"></div>
+    </section>
+  </div>
+
+  <!-- Bulk unsubscribe -->
+  <div id="tab-unsubscribe" class="tab-panel hidden" role="tabpanel">
+    <div id="unsub-dashboard" class="counts hidden"></div>
+
+    <section class="step" id="unsub-step1">
+      <h2><span class="stepnum">1</span> Connect Gmail account</h2>
+      <p class="hint">Grants read, modify, and send access for scanning, archiving, and mailto unsubscribes.</p>
+      <div id="unsub-gmail-status" class="acct-list"></div>
+      <a id="unsub-connect-gmail" class="btn-link" href="/auth/gmail/start">Connect Gmail account</a>
+    </section>
+
+    <section class="step" id="unsub-step2">
+      <h2><span class="stepnum">2</span> Scan senders (dry run)</h2>
+      <p class="hint">Read-only — nothing is unsubscribed or deleted until you approve in later steps. Scans up to the message limit below (default 150); lower = faster.</p>
+      <div class="filter-bar">
+        <label>Group by:
+          <select id="unsub-group-by">
+            <option value="address">Email address</option>
+            <option value="domain">Domain</option>
+          </select>
+        </label>
+        <label>Max messages: <input type="number" id="unsub-max-messages" value="150" min="50" max="500" step="50"></label>
+        <button id="unsub-run-scan">Run scan</button>
       </div>
-    </div>
-  </section>
+      <div id="unsub-scan-results"></div>
+    </section>
 
-  <!-- Step 2 -->
-  <section class="step" id="step2">
-    <h2><span class="stepnum">2</span> Select calendars to migrate</h2>
-    <p class="hint">Tick the calendars in each source account whose events should move to the target.</p>
-    <div id="calendar-selection"><p class="muted">Connect a source account first.</p></div>
-  </section>
+    <section class="step" id="unsub-step3">
+      <h2><span class="stepnum">3</span> Unsubscribe selected senders</h2>
+      <p class="hint">Uses List-Unsubscribe POST, mailto, or Chromium for multi-step pages.</p>
+      <div class="filter-bar">
+        <label><input type="checkbox" id="unsub-post-archive"> Archive inbox messages after unsubscribe</label>
+        <label><input type="checkbox" id="unsub-allow-http-get"> Allow HTTP GET unsubscribes (may be tracking links)</label>
+        <button id="unsub-select-all">Select all</button>
+        <button id="unsub-select-none" class="secondary">Select none</button>
+        <button id="unsub-run-unsubscribe">Unsubscribe selected</button>
+      </div>
+      <div id="unsub-unsubscribe-results"></div>
+    </section>
 
-  <!-- Step 3 -->
-  <section class="step" id="step3">
-    <h2><span class="stepnum">3</span> Dry run — review what would be migrated</h2>
-    <p class="hint">Read-only: nothing is written or deleted. Recurring series are shown as a single row with their rule in plain language; modified instances are attached underneath.</p>
-    <button id="run-dryrun">Run dry run</button>
-    <div id="dryrun-results"></div>
-  </section>
+    <section class="step" id="unsub-step4">
+      <h2><span class="stepnum">4</span> Bulk cleanup</h2>
+      <p class="hint">Trash or permanently delete all mail from selected senders. Requires typed confirmation.</p>
+      <div class="filter-bar">
+        <label>Action:
+          <select id="unsub-delete-action">
+            <option value="trash">Move to Trash (recoverable)</option>
+            <option value="delete">Delete permanently</option>
+          </select>
+        </label>
+        <button id="unsub-run-block" class="secondary">Block selected (skip inbox)</button>
+        <button id="unsub-run-delete" class="danger">Delete selected</button>
+      </div>
+      <div id="unsub-delete-confirm-box" class="hidden">
+        <p>Type <code id="unsub-confirm-phrase"></code> to confirm:</p>
+        <input type="text" id="unsub-confirm-input" placeholder="Confirmation phrase" autocomplete="off">
+        <button type="button" id="unsub-confirm-delete-btn">Confirm delete</button>
+        <button type="button" id="unsub-cancel-delete-btn" class="secondary">Cancel</button>
+      </div>
+      <div id="unsub-delete-results"></div>
+    </section>
 
-  <!-- Steps 4–6: placeholders until the dry run is verified -->
-  <section class="step disabled" id="step4">
-    <h2><span class="stepnum">4</span> Migrate</h2>
-    <p class="muted">Built after the dry-run output (Step 3) is verified — especially RRULE handling.</p>
-  </section>
-  <section class="step disabled" id="step5">
-    <h2><span class="stepnum">5</span> Verify</h2>
-    <p class="muted">Re-fetches from the target and compares counts, titles, times and RRULEs against the source.</p>
-  </section>
-  <section class="step disabled" id="step6">
-    <h2><span class="stepnum">6</span> Delete from source</h2>
-    <p class="muted">Only enabled after verification passes clean; requires typing a confirmation phrase.</p>
-  </section>
+    <section class="step" id="unsub-step5">
+      <h2><span class="stepnum">5</span> Verify &amp; safelist</h2>
+      <p class="hint">Check if senders are still sending mail, or add senders to safelist.</p>
+      <div class="filter-bar">
+        <button id="unsub-run-verify" class="secondary">Verify selected (last 7 days)</button>
+        <button id="unsub-safelist-unsub" class="secondary">Safelist: never unsubscribe</button>
+        <button id="unsub-safelist-delete" class="secondary">Safelist: never delete</button>
+      </div>
+      <div id="unsub-verify-results"></div>
+      <div id="unsub-safelist-display"></div>
+    </section>
+  </div>
 
   <script src="/app.js"></script>
+  <script src="/unsubscribe.js"></script>
 </body>
 </html>

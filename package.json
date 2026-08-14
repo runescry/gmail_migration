@@ -1,13 +1,19 @@
 {
   "name": "gcal-migration",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "One-time local tool to consolidate Google Calendar events from multiple source accounts into one target account",
+  "description": "Local tool for Google Calendar migration and Gmail bulk unsubscribe",
   "type": "commonjs",
   "engines": {
     "node": ">=18"
   },
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "postinstall": "npx playwright install chromium || true"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0",
+    "playwright": "^1.49.0"
   }
 }
